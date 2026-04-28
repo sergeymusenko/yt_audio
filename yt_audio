@@ -1,0 +1,602 @@
+#!/usr/bin/env python3
+"""
+YouTube Audio Downloader/Splitter — GUI
+
+Требует: PyQt5/6, yt-dlp, ffmpeg, node.js
+	pip install PyQt5 --break-system-packages
+	pip install yt-dlp --break-system-packages
+
+Used AI:	Claude
+"""
+
+
+__part__     = 'Main script GUI'
+__author__   = "Sergey V Musenko"
+__email__    = "sergey@musenko.com"
+__copyright__= "© 2026, musenko.com"
+__license__  = "MIT"
+__credits__  = ["Sergey Musenko"]
+__date__     = "2026-04-11"
+__version__  = "0.1"
+__status__   = "prod"
+
+import re
+import sys
+import os
+import subprocess
+from pathlib import Path
+
+# ─────────────────────────────────────────────
+#  Целевые папки (в порядке приоритета)
+# ─────────────────────────────────────────────
+OUTPUT_DIRS = [
+	Path.home() / "Music" / "yt_audio",
+	Path.home() / "Downloads" / "yt_audio",
+]
+
+# ─────────────────────────────────────────────
+#  Качество VBR при нарезке на треки
+#	0	220–260 kbps	Лучшее VBR
+#	1	190–250 kbps	Отличное
+#	2	170–210 kbps	Очень хорошее <<< рекомендуется
+#	3	150–195 kbps	Хорошее
+#	4	140–185 kbps	Среднее+
+#	5	120–150 kbps	Среднее
+#	6	100–130 kbps	Ниже среднего
+#	7	 80–120 kbps	Низкое
+#	8	 70–105 kbps	Плохое
+#	9	 45–85  kbps	Очень плохое
+# ─────────────────────────────────────────────
+QUALITY_VBR = "2"
+
+# ─────────────────────────────────────────────
+# Кнопки, лейбы
+btn_face_start	= "♻  Start"	# 🟢
+btn_face_stop	= "🟥  Stop"
+text_title		= "♻  YouTube Audio Downloader & Splitter"
+
+# ─────────────────────────────────────────────
+#  Универсальный импорт Qt (PyQt6 / PyQt5 / PySide6 / PySide2)
+# ─────────────────────────────────────────────
+def _import_qt():
+	# Порядок предпочтения: PyQt6 → PyQt5 → PySide6 → PySide2
+	variants = ["PyQt6", "PyQt5", "PySide6", "PySide2"]
+	for pkg in variants:
+		try:
+			if pkg == "PyQt6":
+				from PyQt6.QtWidgets import (
+					QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+					QLineEdit, QPushButton, QTextEdit, QLabel, QSizePolicy)
+				from PyQt6.QtCore import Qt, QThread, pyqtSignal, QObject
+				from PyQt6.QtGui import QFont, QColor, QPalette, QTextCursor
+				return dict(QApplication=QApplication, QMainWindow=QMainWindow,
+							QWidget=QWidget, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout,
+							QLineEdit=QLineEdit, QPushButton=QPushButton, QTextEdit=QTextEdit,
+							QLabel=QLabel, QSizePolicy=QSizePolicy, Qt=Qt, QThread=QThread,
+							Signal=pyqtSignal, QObject=QObject, QFont=QFont,
+							QColor=QColor, QPalette=QPalette, QTextCursor=QTextCursor,
+							pkg=pkg)
+			elif pkg == "PyQt5":
+				from PyQt5.QtWidgets import (
+					QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+					QLineEdit, QPushButton, QTextEdit, QLabel, QSizePolicy)
+				from PyQt5.QtCore import Qt, QThread, pyqtSignal, QObject
+				from PyQt5.QtGui import QFont, QColor, QPalette, QTextCursor
+				return dict(QApplication=QApplication, QMainWindow=QMainWindow,
+							QWidget=QWidget, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout,
+							QLineEdit=QLineEdit, QPushButton=QPushButton, QTextEdit=QTextEdit,
+							QLabel=QLabel, QSizePolicy=QSizePolicy, Qt=Qt, QThread=QThread,
+							Signal=pyqtSignal, QObject=QObject, QFont=QFont,
+							QColor=QColor, QPalette=QPalette, QTextCursor=QTextCursor,
+							pkg=pkg)
+			elif pkg == "PySide6":
+				from PySide6.QtWidgets import (
+					QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+					QLineEdit, QPushButton, QTextEdit, QLabel, QSizePolicy)
+				from PySide6.QtCore import Qt, QThread, Signal, QObject
+				from PySide6.QtGui import QFont, QColor, QPalette, QTextCursor
+				return dict(QApplication=QApplication, QMainWindow=QMainWindow,
+							QWidget=QWidget, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout,
+							QLineEdit=QLineEdit, QPushButton=QPushButton, QTextEdit=QTextEdit,
+							QLabel=QLabel, QSizePolicy=QSizePolicy, Qt=Qt, QThread=QThread,
+							Signal=Signal, QObject=QObject, QFont=QFont,
+							QColor=QColor, QPalette=QPalette, QTextCursor=QTextCursor,
+							pkg=pkg)
+			elif pkg == "PySide2":
+				from PySide2.QtWidgets import (
+					QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
+					QLineEdit, QPushButton, QTextEdit, QLabel, QSizePolicy)
+				from PySide2.QtCore import Qt, QThread, Signal, QObject
+				from PySide2.QtGui import QFont, QColor, QPalette, QTextCursor
+				return dict(QApplication=QApplication, QMainWindow=QMainWindow,
+							QWidget=QWidget, QVBoxLayout=QVBoxLayout, QHBoxLayout=QHBoxLayout,
+							QLineEdit=QLineEdit, QPushButton=QPushButton, QTextEdit=QTextEdit,
+							QLabel=QLabel, QSizePolicy=QSizePolicy, Qt=Qt, QThread=QThread,
+							Signal=Signal, QObject=QObject, QFont=QFont,
+							QColor=QColor, QPalette=QPalette, QTextCursor=QTextCursor,
+							pkg=pkg)
+		except ImportError:
+			continue
+	return None
+
+_qt = _import_qt()
+if _qt is None:
+	print("Install PyQt5...")
+	_cmd = [sys.executable, "-m", "pip", "install", "PyQt5", "-q"]
+	if sys.platform != "win32":
+		_cmd.append("--break-system-packages")
+	subprocess.check_call(_cmd)
+	_qt = _import_qt()
+if _qt is None:
+	print("Error: there is no Qt (PyQt6/PyQt5/PySide6/PySide2)")
+	sys.exit(1)
+
+print(f"Qt backend: {_qt['pkg']}")
+QApplication= _qt["QApplication"];	QMainWindow = _qt["QMainWindow"]
+QWidget		= _qt["QWidget"];		QVBoxLayout	= _qt["QVBoxLayout"]
+QHBoxLayout	= _qt["QHBoxLayout"];	QLineEdit	= _qt["QLineEdit"]
+QPushButton	= _qt["QPushButton"];	QTextEdit	= _qt["QTextEdit"]
+QLabel		= _qt["QLabel"];		QSizePolicy	= _qt["QSizePolicy"]
+Qt			= _qt["Qt"];			QThread		= _qt["QThread"]
+pyqtSignal	= _qt["Signal"];		QObject		= _qt["QObject"]
+QFont		= _qt["QFont"];			QColor		= _qt["QColor"]
+QPalette	= _qt["QPalette"];		QTextCursor	= _qt["QTextCursor"]
+
+# Совместимость PyQt5/PyQt6: константы перенесены в enum-классы в Qt6
+try:
+	_TC_End   = QTextCursor.MoveOperation.End
+	_TC_Line  = QTextCursor.SelectionType.LineUnderCursor
+except AttributeError:
+	_TC_End   = QTextCursor.End
+	_TC_Line  = QTextCursor.LineUnderCursor
+
+try:
+	import yt_dlp
+except ImportError:
+	_cmd = [sys.executable, "-m", "pip", "install", "yt-dlp", "-q"]
+	if sys.platform != "win32":
+		_cmd.append("--break-system-packages")
+	subprocess.check_call(_cmd)
+	import yt_dlp
+
+
+# ─────────────────────────────────────────────
+#  Выбор папки для сохранения
+# ─────────────────────────────────────────────
+def get_output_dir() -> Path:
+	for d in OUTPUT_DIRS:
+		try:
+			d.mkdir(parents=True, exist_ok=True)
+			return d
+		except Exception:
+			continue
+	raise RuntimeError("Error creating folder for downloading")
+
+
+# ─────────────────────────────────────────────
+#  Вспомогательные функции (из CLI версии)
+# ─────────────────────────────────────────────
+def safe_filename(name: str) -> str:
+	name = re.sub(r'[\\/*?:"<>|]', "_", name)
+	return name.strip(". ")[:200]
+
+def _fmt(seconds: float) -> str:
+	h, rem = divmod(int(seconds), 3600)
+	m, s = divmod(rem, 60)
+	return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+def parse_tracklist(description: str) -> list[dict]:
+	pattern = re.compile(
+		r"(?:^\s*(?:\d+[.)]\s*)?)"
+		r"(\d{1,2}:\d{2}(?::\d{2})?)"
+		r"\s*[-–—|]?\s*"
+		r"(.+)",
+		re.MULTILINE,
+	)
+	tracks = []
+	for m in pattern.finditer(description or ""):
+		raw_time, title = m.group(1).strip(), m.group(2).strip()
+		parts = [int(p) for p in raw_time.split(":")]
+		seconds = parts[0] * 60 + parts[1] if len(parts) == 2 else parts[0] * 3600 + parts[1] * 60 + parts[2]
+		title = re.sub(r"\s*\[.*?\]\s*$", "", title).strip()
+		if title:
+			tracks.append({"start": seconds, "title": title})
+	tracks.sort(key=lambda t: t["start"])
+	return tracks
+
+def parse_artist_album(title: str, uploader: str = "") -> tuple[str, str]:
+	for sep in [" - ", " — ", " – ", ": "]:
+		if sep in title:
+			parts = title.split(sep, 1)
+			return parts[0].strip(), parts[1].strip()
+	artist = uploader.strip() if uploader else title.strip()
+	return artist, title.strip()
+
+def resolve_cookies() -> str | None:
+	default = Path(__file__).parent / "cookies.txt"
+	return str(default) if default.exists() else None
+
+
+# ─────────────────────────────────────────────
+#  Воркер — весь процесс в отдельном потоке
+# ─────────────────────────────────────────────
+class DownloadWorker(QObject):
+	log	   = pyqtSignal(str)		# строка лога
+	progress  = pyqtSignal(str)		# обновление текущей строки (прогресс)
+	finished  = pyqtSignal()
+	error	 = pyqtSignal(str)
+
+	def __init__(self, url: str):
+		super().__init__()
+		self.url = url
+		self._stop = False
+		self._ffmpeg_proc = None
+
+	def stop(self):
+		self._stop = True
+		if self._ffmpeg_proc:
+			self._ffmpeg_proc.terminate()
+
+# ── внутренние методы ──────────────────────
+
+	def _check_stop(self):
+		if self._stop:
+			raise InterruptedError("Stopped by user")
+
+	def _fetch_info(self) -> dict:
+		cookies = resolve_cookies()
+		def _fetch(cp):
+			opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+			if cp:
+				opts["cookiefile"] = cp
+			with yt_dlp.YoutubeDL(opts) as ydl:
+				return ydl.extract_info(self.url, download=False)
+		try:
+			return _fetch(None)
+		except Exception:
+			if cookies:
+				self.log.emit("⚠️  now trying with cookies…")
+				return _fetch(cookies)
+			raise
+
+	def _download_raw(self, out_dir: Path, title: str) -> Path:
+		cookies = resolve_cookies()
+		out_template = str(out_dir / f"{safe_filename(title)}.%(ext)s")
+
+		def _dl(cp):
+			opts = {
+				"format": "bestaudio/best",
+				"outtmpl": out_template,
+				"quiet": True,
+				"no_warnings": False,
+				"progress_hooks": [self._dl_hook()],
+			}
+			if cp:
+				opts["cookiefile"] = cp
+			with yt_dlp.YoutubeDL(opts) as ydl:
+				info = ydl.extract_info(self.url, download=True)
+				return info.get("ext", "webm")
+
+		try:
+			ext = _dl(None)
+		except InterruptedError:
+			raise
+		except Exception:
+			if cookies:
+				self.log.emit("⚠️  error, trying withcookies…")
+				ext = _dl(cookies)
+			else:
+				raise
+
+		stem = safe_filename(title)
+		candidates = [c for c in out_dir.glob(f"{stem}.*") if c.suffix != ".mp3"]
+		return candidates[0] if candidates else out_dir / f"{stem}.{ext}"
+
+	def _dl_hook(self):
+		ansi_escape = re.compile(r'\x1b\[[0-9;]*m')
+		last = {"pct": ""}
+		def hook(d):
+			self._check_stop()
+			if d.get("status") == "downloading":
+				pct   = ansi_escape.sub(" ", d.get("_percent_str", "")).strip()
+				speed = ansi_escape.sub(" ", d.get("_speed_str", "")).strip()
+				eta   = ansi_escape.sub(" ", d.get("_eta_str", "")).strip()
+				line  = f"👉️  Getting: {pct}  {speed}  ETA {eta}"
+				if line != last["pct"]:
+					last["pct"] = line
+					self.progress.emit(line)
+			elif d.get("status") == "finished":
+				self.log.emit("👍️  download complete")
+		return hook
+
+	def _ffmpeg(self, cmd: list[str], duration: float, label: str):
+		"""Запускает ffmpeg с прогрессом, пишет в прогресс-строку."""
+		self._check_stop()
+		full_cmd = [cmd[0], "-progress", "pipe:1", "-nostats"] + cmd[1:]
+		_kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {}
+		self._ffmpeg_proc = subprocess.Popen(
+			full_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+			text=True, bufsize=1, **_kw
+		)
+		out_time_us = 0
+		bar_len = 20
+		for raw in self._ffmpeg_proc.stdout:
+			if self._stop:
+				self._ffmpeg_proc.terminate()
+				raise InterruptedError("Stopped by user")
+			raw = raw.strip()
+			if raw.startswith("out_time_us="):
+				try:
+					out_time_us = int(raw.split("=", 1)[1])
+				except ValueError:
+					pass
+				if duration > 0:
+					pct = min(out_time_us / (duration * 1_000_000), 1.0)
+					filled = int(bar_len * pct)
+					bar = "█" * filled + "░" * (bar_len - filled)
+					self.progress.emit(f"  [{bar}] {pct*100:5.1f}%")
+				else:
+					self.progress.emit(f"  ⏱ {_fmt(out_time_us/1_000_000)}")
+			elif raw == "progress=end":
+				self.log.emit(f"✅ {label}")
+		self._ffmpeg_proc.wait()
+		self._ffmpeg_proc = None
+		if not self._stop and self._ffmpeg_proc is not None and self._ffmpeg_proc.returncode != 0:
+			raise RuntimeError(f"ffmpeg error (code {self._ffmpeg_proc.returncode})")
+
+	def _convert_full(self, src: Path, dst: Path, duration: float,
+					  artist: str, album: str, title: str):
+		self.log.emit("🎵 Converting to MP3…")
+		cmd = [
+			"ffmpeg", "-y", "-i", str(src), "-vn",
+			"-c:a", "libmp3lame", "-q:a", "0",
+			"-id3v2_version", "3",
+			"-metadata", f"title={title}",
+			"-metadata", f"artist={artist}",
+			"-metadata", f"album={album}",
+			str(dst),
+		]
+		self._ffmpeg(cmd, duration, title)
+		src.unlink(missing_ok=True)
+
+	def _split_tracks(self, source: Path, tracks: list[dict],
+					  out_dir: Path, total_dur: float,
+					  artist: str, album: str):
+		tracks_dir = out_dir / safe_filename(source.stem)
+		tracks_dir.mkdir(parents=True, exist_ok=True)
+		self.log.emit(f"🔥️  splitting {len(tracks)} tracks → {tracks_dir}") # ✂
+
+		for i, track in enumerate(tracks):
+			self._check_stop()
+			start = track["start"]
+			end   = tracks[i+1]["start"] if i+1 < len(tracks) else total_dur
+			dur   = end - start
+			num   = str(i+1).zfill(2)
+			label = f"{num}. {track['title']}"
+			out_f = tracks_dir / f"{safe_filename(label)}.mp3"
+
+			self.log.emit(f"  [{num}] {track['title']}  ({_fmt(start)} → {_fmt(end)})")
+
+			cmd = [
+				"ffmpeg", "-y",
+				"-i", str(source),
+				"-ss", str(start), "-t", str(dur),
+				"-vn", "-c:a", "libmp3lame", "-q:a", QUALITY_VBR,
+				"-id3v2_version", "3",
+				"-metadata", f"title={track['title']}",
+				"-metadata", f"artist={artist}",
+				"-metadata", f"album={album}",
+				"-metadata", f"track={i+1}",
+				str(out_f),
+			]
+			self._ffmpeg(cmd, dur, track["title"])
+
+		source.unlink(missing_ok=True)
+		self.log.emit(f"\n✅ Готово: {tracks_dir}")
+
+# ── главный метод (запускается в потоке) ──
+
+	def run(self):
+		try:
+			out_dir = get_output_dir()
+			self.log.emit(f"📁 Folder: {out_dir}")
+
+			self.log.emit("🔍 Getting video info…")
+			info = self._fetch_info()
+			self._check_stop()
+
+			title	= info.get("title", "audio")
+			desc	 = info.get("description", "")
+			duration = float(info.get("duration") or 0)
+			uploader = info.get("uploader") or info.get("channel") or ""
+			artist, album = parse_artist_album(title, uploader)
+
+			self.log.emit(f"📺 {title}")
+			self.log.emit(f"👤 Artist: {artist}")
+			self.log.emit(f"💿 Album:  {album}")
+			self.log.emit(f"⏱  {_fmt(duration)}")
+
+			tracks = parse_tracklist(desc)
+			if tracks:
+				self.log.emit(f"\n🎼 Tracklist: {len(tracks)} треков")
+				for i, t in enumerate(tracks, 1):
+					self.log.emit(f"   {i:>2}. {_fmt(t['start'])}  {t['title']}")
+			else:
+				self.log.emit("📄 Tracklist not found — saving single file")
+
+			self.log.emit("")
+			raw = self._download_raw(out_dir, title)
+			self._check_stop()
+
+			if tracks and duration > 0:
+				self._split_tracks(raw, tracks, out_dir, duration, artist, album)
+			else:
+				mp3 = out_dir / f"{safe_filename(title)}.mp3"
+				self._convert_full(raw, mp3, duration, artist, album, title)
+				self.log.emit(f"\n✅ Saved: {mp3}")
+
+		except InterruptedError:
+			self.log.emit("\n⛔ Stopped.")
+		except Exception as e:
+			self.error.emit(str(e))
+		finally:
+			self.finished.emit()
+
+
+# ─────────────────────────────────────────────
+#  Главное окно
+# ─────────────────────────────────────────────
+class MainWindow(QMainWindow):
+	def __init__(self):
+		super().__init__()
+		self.setWindowTitle( text_title )
+		self.setMinimumSize(700, 400)
+		self._thread  = None
+		self._worker  = None
+		self._prog_line_added = False  # флаг: есть ли строка прогресса
+
+		self._build_ui()
+		self._apply_style()
+
+	def _build_ui(self):
+		central = QWidget()
+		self.setCentralWidget(central)
+		root = QVBoxLayout(central)
+		root.setSpacing(10)
+		root.setContentsMargins(16, 16, 16, 16)
+
+		# Заголовок
+#		title = QLabel( text_title )
+#		title.setObjectName("title")
+#		root.addWidget(title)
+
+		# Строка URL + кнопка
+		row = QHBoxLayout()
+		self.url_input = QLineEdit()
+		self.url_input.setPlaceholderText("Enter YouTube URL…")
+		self.url_input.setObjectName("urlInput")
+		self.url_input.returnPressed.connect(self._on_start_stop)
+
+		self.btn = QPushButton( btn_face_start )
+		self.btn.setObjectName("btnStart")
+		self.btn.setFixedWidth(130)
+		self.btn.clicked.connect(self._on_start_stop)
+
+		row.addWidget(self.url_input)
+		row.addWidget(self.btn)
+		root.addLayout(row)
+
+		# Лог
+		self.log = QTextEdit()
+		self.log.setReadOnly(True)
+		self.log.setObjectName("logBox")
+		# 1. Отключаем перенос строк (делает лог "широким")
+		self.log.setLineWrapMode(QTextEdit.LineWrapMode.NoWrap if hasattr(QTextEdit, 'LineWrapMode') else 0)
+		# 2. Убеждаемся, что горизонтальный скролл включен (обычно по умолчанию AsNeeded)
+		self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if hasattr(Qt, 'ScrollBarPolicy') else Qt.ScrollBarAsNeeded)
+		root.addWidget(self.log)
+
+	def _apply_style(self):
+		# Только шрифт для лога — цвета берём из системной темы
+		self.log.setStyleSheet("font-family: monospace; font-size: 13px;")
+
+# ── логика кнопки ──────────────────────────
+
+	def _on_start_stop(self):
+		if self._thread and self._thread.isRunning():
+			self._stop()
+		else:
+			self._start()
+
+	def _start(self):
+		url = self.url_input.text().strip()
+		if not url:
+			self._append_log("❌ Enter Youtube URL") # ⚠
+			return
+
+		self.log.clear()
+		self._prog_line_added = False
+		self._append_log(f"🌐 URL: {url}")
+		self.url_input.setEnabled(False)
+		self.btn.setText( btn_face_stop )
+		self.btn.setObjectName("btnStop")
+		self.btn.setStyle(self.btn.style())
+
+		self._worker = DownloadWorker(url)
+		self._thread = QThread()
+		self._worker.moveToThread(self._thread)
+
+		self._thread.started.connect(self._worker.run)
+		self._worker.log.connect(self._append_log)
+		self._worker.progress.connect(self._update_progress)
+		self._worker.error.connect(lambda e: self._append_log(f"❌ Error: {e}"))
+		self._worker.finished.connect(self._on_finished)
+
+		self._thread.start()
+
+	def _stop(self):
+		if self._worker:
+			self._worker.stop()
+		else: # full quit
+			self.close()
+
+	def _on_finished(self):
+		self._thread.quit()
+		self._thread.wait()
+		self._thread  = None
+		self._worker  = None
+		self.url_input.clear()
+		self.url_input.setEnabled(True)
+		self.btn.setText( btn_face_start )
+		self.btn.setObjectName("btnStart")
+		self.btn.setStyle(self.btn.style())
+
+	# ── Esc ────────────────────────────────────
+	def keyPressEvent(self, event):
+		esc_key = getattr(Qt.Key, 'Key_Escape', getattr(Qt, 'Key_Escape', 0x01000000) )
+		if event.key() == esc_key:
+			self._stop() # either stop progress or quit
+		else:
+			super().keyPressEvent(event)
+
+# ── вывод лога ─────────────────────────────
+
+	def _append_log(self, text: str):
+		"""Добавляет новую строку в лог."""
+		self._prog_line_added = False
+		self.log.append(text)
+		# После добавления текста скроллим вниз, но сбрасываем горизонтальный скролл влево
+		self.log.moveCursor(_TC_End)
+		self.log.horizontalScrollBar().setValue(0)
+
+	def _update_progress(self, text: str):
+		"""
+		Обновляет последнюю строку лога (прогресс-бар).
+		Если строки прогресса ещё нет — добавляет, иначе заменяет.
+		"""
+		cursor = self.log.textCursor()
+		if self._prog_line_added:
+			# Выделяем и заменяем последнюю строку
+			cursor.movePosition(_TC_End)
+			cursor.select(_TC_Line)
+			cursor.removeSelectedText()
+			cursor.insertText(text)
+		else:
+			self.log.append(text)
+			self._prog_line_added = True
+		# Сохраняем фокус на левой стороне при обновлении прогресс-бара
+		self.log.moveCursor(_TC_End)
+		self.log.horizontalScrollBar().setValue(0)
+
+# ─────────────────────────────────────────────
+#  Точка входа
+# ─────────────────────────────────────────────
+def main():
+	app = QApplication(sys.argv)
+	app.setApplicationName("YT Audio Downloader")
+	win = MainWindow()
+	win.show()
+	sys.exit(app.exec() if hasattr(app, "exec") else app.exec_())
+
+if __name__ == "__main__":
+	main()

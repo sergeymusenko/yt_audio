@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""
+YouTube Audio Downloader
+Скачивает аудио в MP3 высокого качества.
+Если есть треклист — нарезает сразу на треки без промежуточного файла.
+
+Зависимости:
+  pip install yt-dlp --break-system-packages
+  ffmpeg, node.js — должны быть установлены в системе
+
+Использование:
+  python yt_audio_dl.py <URL> [папка] [--cookies cookies.txt]
+
+Примеры:
+  python yt_audio_dl.py https://youtu.be/xxxx
+  python yt_audio_dl.py https://youtu.be/xxxx ~/Music
+  python yt_audio_dl.py https://youtu.be/xxxx --cookies /path/to/cookies.txt
+"""
+
+__part__     = 'Main script for CLI'
+__author__   = "Sergey V Musenko"
+__email__    = "sergey@musenko.com"
+__copyright__= "© 2026, musenko.com"
+__license__  = "MIT"
+__credits__  = ["Sergey Musenko"]
+__date__     = "2026-04-11"
+__version__  = "0.1"
+__status__   = "prod"
+
+import re
+import sys
+import subprocess
+from pathlib import Path
+
+# 0	220–260 kbps	Лучшее VBR
+# 1	190–250 kbps	Отличное
+# 2	170–210 kbps	Очень хорошее ← рекомендуется
+# 3	150–195 kbps	Хорошее
+# 4	140–185 kbps	Среднее+
+# 5	120–150 kbps	Среднее
+# 6	100–130 kbps	Ниже среднего
+# 7	 80–120 kbps	Низкое
+# 8	 70–105 kbps	Плохое
+# 9	 45–85  kbps	Очень плохое
+qualityVBR = "3"
+
+try:
+    import yt_dlp
+except ImportError:
+    print("Устанавливаю yt-dlp...")
+    _cmd = [sys.executable, "-m", "pip", "install", "yt-dlp", "-q"]
+    if sys.platform != "win32":
+        _cmd.append("--break-system-packages")
+    subprocess.check_call(_cmd)
+    import yt_dlp
+
+
+# ─────────────────────────────────────────────
+#  Прогресс ffmpeg через -progress pipe:1
+# ─────────────────────────────────────────────
+def ffmpeg_with_progress(cmd: list[str], duration_sec: float, label: str):
+    full_cmd = [cmd[0], "-progress", "pipe:1", "-nostats"] + cmd[1:]
+    proc = subprocess.Popen(
+        full_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+        bufsize=1,
+    )
+
+    out_time_us = 0
+    bar_len = 25
+
+    def render(done: bool = False):
+        nonlocal out_time_us
+        if duration_sec > 0:
+            pct = min(out_time_us / (duration_sec * 1_000_000), 1.0)
+            filled = int(bar_len * pct)
+            bar = "█" * filled + "░" * (bar_len - filled)
+            line = f"\r  [{bar}] {pct*100:5.1f}%  {label}"
+        else:
+            line = f"\r  {_fmt(out_time_us / 1_000_000)}  {label}"
+        print(line + ("  ✓" if done else "   "), end="\n" if done else "", flush=True)
+
+    for raw in proc.stdout:
+        raw = raw.strip()
+        if raw.startswith("out_time_us="):
+            try:
+                out_time_us = int(raw.split("=", 1)[1])
+            except ValueError:
+                pass
+            render()
+        elif raw == "progress=end":
+            if duration_sec > 0:
+                out_time_us = int(duration_sec * 1_000_000)
+            render(done=True)
+
+    proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg вернул код {proc.returncode}")
+
+
+# ─────────────────────────────────────────────
+#  Парсинг треклиста из описания
+# ─────────────────────────────────────────────
+def parse_tracklist(description: str) -> list[dict]:
+    pattern = re.compile(
+        r"(?:^\s*(?:\d+[.)]\s*)?)"
+        r"(\d{1,2}:\d{2}(?::\d{2})?)"
+        r"\s*[-–—|]?\s*"
+        r"(.+)",
+        re.MULTILINE,
+    )
+    tracks = []
+    for m in pattern.finditer(description or ""):
+        raw_time, title = m.group(1).strip(), m.group(2).strip()
+        parts = [int(p) for p in raw_time.split(":")]
+        seconds = parts[0] * 60 + parts[1] if len(parts) == 2 else parts[0] * 3600 + parts[1] * 60 + parts[2]
+        title = re.sub(r"\s*\[.*?\]\s*$", "", title).strip()
+        if title:
+            tracks.append({"start": seconds, "title": title})
+    tracks.sort(key=lambda t: t["start"])
+    return tracks
+
+
+# ─────────────────────────────────────────────
+#  Санитизация имени файла
+# ─────────────────────────────────────────────
+def safe_filename(name: str) -> str:
+    name = re.sub(r'[\\/*?:"<>|]', "_", name)
+    return name.strip(". ")[:200]
+
+
+# ─────────────────────────────────────────────
+#  Разбор artist/album из названия видео
+# ─────────────────────────────────────────────
+def parse_artist_album(title: str, uploader: str = "") -> tuple[str, str]:
+    for sep in [" - ", " — ", " – ", ": "]:
+        if sep in title:
+            parts = title.split(sep, 1)
+            return parts[0].strip(), parts[1].strip()
+    artist = uploader.strip() if uploader else title.strip()
+    return artist, title.strip()
+
+
+# ─────────────────────────────────────────────
+#  Поиск файла cookies
+# ─────────────────────────────────────────────
+def resolve_cookies(cookies_arg: str | None) -> str | None:
+    if cookies_arg:
+        p = Path(cookies_arg).expanduser().resolve()
+        if not p.exists():
+            print(f"❌ Файл cookies не найден: {p}")
+            sys.exit(1)
+        return str(p)
+    default = Path(__file__).parent / "cookies.txt"
+    if default.exists():
+        return str(default)
+    return None
+
+
+# ─────────────────────────────────────────────
+#  Получение мета-данных видео
+# ─────────────────────────────────────────────
+def fetch_info(url: str, cookies_path: str | None) -> dict:
+    def _fetch(cp):
+        opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+        if cp:
+            opts["cookiefile"] = cp
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return ydl.extract_info(url, download=False)
+
+    try:
+        return _fetch(None)
+    except Exception:
+        if cookies_path:
+            print("⚠️  Без cookies не вышло — пробую с cookies…")
+            return _fetch(cookies_path)
+        raise
+
+
+# ─────────────────────────────────────────────
+#  Хук прогресса скачивания
+# ─────────────────────────────────────────────
+def make_download_hook():
+    state = {"started": False}
+
+    def hook(d):
+        if d.get("status") == "downloading":
+            state["started"] = True
+            pct   = d.get("_percent_str", "?%").strip()
+            speed = d.get("_speed_str", "?").strip()
+            eta   = d.get("_eta_str", "?").strip()
+            print(f"\r⬇️  Скачиваю: {pct}  {speed}  ETA {eta}   ", end="", flush=True)
+        elif d.get("status") == "finished" and state["started"]:
+            print()
+    return hook
+
+
+# ─────────────────────────────────────────────
+#  Скачать сырой аудио-файл (webm/m4a), без конвертации
+# ─────────────────────────────────────────────
+def download_raw(url: str, output_dir: Path, title: str,
+                 cookies_path: str | None) -> Path:
+    out_template = str(output_dir / f"{safe_filename(title)}.%(ext)s")
+
+    def _download(cp):
+        opts = {
+            "format": "bestaudio/best",
+            "outtmpl": out_template,
+            "quiet": True,
+            "no_warnings": False,
+            "progress_hooks": [make_download_hook()],
+        }
+        if cp:
+            opts["cookiefile"] = cp
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=True)
+            ext = info.get("ext", "webm")
+        return ext
+
+    try:
+        ext = _download(None)
+    except Exception:
+        if cookies_path:
+            print(f"\n⚠️  Ошибка без cookies — пробую с cookies…\n")
+            ext = _download(cookies_path)
+        else:
+            raise
+
+    # yt-dlp мог сохранить файл с другим расширением — найдём его
+    stem = safe_filename(title)
+    candidates = list(output_dir.glob(f"{stem}.*"))
+    # исключаем уже готовые mp3 если вдруг есть
+    candidates = [c for c in candidates if c.suffix != ".mp3"]
+    if candidates:
+        return candidates[0]
+    return output_dir / f"{stem}.{ext}"
+
+
+# ─────────────────────────────────────────────
+#  Конвертация одного файла целиком в MP3
+# ─────────────────────────────────────────────
+def convert_to_mp3(src: Path, dst: Path, duration: float,
+                   artist: str, album: str, title: str):
+    print(f"🎵 Конвертирую в MP3…")
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", str(src),
+        "-vn",
+        "-c:a", "libmp3lame",
+        "-q:a", "0",
+        "-id3v2_version", "3",
+        "-metadata", f"title={title}",
+        "-metadata", f"artist={artist}",
+        "-metadata", f"album={album}",
+        str(dst),
+    ]
+    ffmpeg_with_progress(cmd, duration, title)
+    src.unlink(missing_ok=True)
+
+
+# ─────────────────────────────────────────────
+#  Нарезка: webm/m4a → треки mp3 напрямую
+# ─────────────────────────────────────────────
+def split_to_mp3_tracks(source: Path, tracks: list[dict],
+                        output_dir: Path, total_duration: float,
+                        artist: str, album: str):
+    tracks_dir = output_dir / safe_filename(source.stem)
+    tracks_dir.mkdir(parents=True, exist_ok=True)
+    print(f"\n🎵 Нарезаю {len(tracks)} треков → {tracks_dir}\n")
+
+    for i, track in enumerate(tracks):
+        start = track["start"]
+        end = tracks[i + 1]["start"] if i + 1 < len(tracks) else total_duration
+        duration = end - start
+        num = str(i + 1).zfill(2)
+        label = f"{num}. {track['title']}"
+        out_file = tracks_dir / f"{safe_filename(label)}.mp3"
+
+        print(f"  {label}  ({_fmt(start)} → {_fmt(end)})")
+
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", str(source),
+            "-ss", str(start),
+            "-t", str(duration),
+            "-vn",
+            "-c:a", "libmp3lame",
+            "-q:a", qualityVBR,
+            "-id3v2_version", "3",
+            "-metadata", f"title={track['title']}",
+            "-metadata", f"artist={artist}",
+            "-metadata", f"album={album}",
+            "-metadata", f"track={i + 1}",
+            str(out_file),
+        ]
+        ffmpeg_with_progress(cmd, duration, track["title"])
+
+    print(f"\n✅ Готово: {tracks_dir}")
+    source.unlink(missing_ok=True)
+
+
+def _fmt(seconds: float) -> str:
+    h, rem = divmod(int(seconds), 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+# ─────────────────────────────────────────────
+#  Главная функция
+# ─────────────────────────────────────────────
+def main(url: str, output_dir: str = ".", cookies_path: str | None = None):
+    out = Path(output_dir).expanduser().resolve()
+    out.mkdir(parents=True, exist_ok=True)
+
+    print("🔍 Получаю информацию о видео…")
+    info = fetch_info(url, cookies_path)
+
+    title    = info.get("title", "audio")
+    desc     = info.get("description", "")
+    duration = float(info.get("duration") or 0)
+    uploader = info.get("uploader") or info.get("channel") or ""
+
+    artist, album = parse_artist_album(title, uploader)
+
+    print(f"📺 Название    : {title}")
+    print(f"👤 Artist      : {artist}")
+    print(f"💿 Album       : {album}")
+    print(f"⏱  Длительность: {_fmt(duration)}")
+
+    tracks = parse_tracklist(desc)
+
+    if tracks:
+        print(f"\n🎼 Найден треклист: {len(tracks)} треков")
+        for i, t in enumerate(tracks, 1):
+            print(f"   {i:>2}. {_fmt(t['start'])}  {t['title']}")
+    else:
+        print("\n📄 Треклист не обнаружен — сохраняю один файл.")
+
+    print()
+    raw = download_raw(url, out, title, cookies_path)
+
+    if tracks and duration > 0:
+        # Режем исходный webm/m4a сразу на треки mp3 — без промежуточного mp3
+        split_to_mp3_tracks(raw, tracks, out, duration, artist, album)
+    else:
+        # Нет треклиста — просто конвертируем целиком
+        mp3 = out / f"{safe_filename(title)}.mp3"
+        convert_to_mp3(raw, mp3, duration, artist, album, title)
+        print(f"\n✅ Сохранено: {mp3}")
+
+
+# ─────────────────────────────────────────────
+#  Точка входа
+# ─────────────────────────────────────────────
+if __name__ == "__main__":
+    cookies_arg = None
+    positional  = []
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):
+        if argv[i] == "--cookies" and i + 1 < len(argv):
+            cookies_arg = argv[i + 1]
+            i += 2
+        else:
+            positional.append(argv[i])
+            i += 1
+
+    if not positional:
+        print(__doc__)
+        sys.exit(1)
+
+    cookies_path = resolve_cookies(cookies_arg)
+    if cookies_path:
+        print(f"🍪 Cookies (резерв): {cookies_path}")
+    else:
+        print("ℹ️  cookies.txt не найден — буду работать только без cookies.")
+
+    main(
+        url=positional[0],
+        output_dir=positional[1] if len(positional) > 1 else ".",
+        cookies_path=cookies_path,
+    )

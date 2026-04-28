@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Cookies (may contain sensitive data)
+cookies.txt
+
+# Downloaded audio files
+*.mp3
+*.webm
+*.m4a
+*.opus
+
+# Claude
+.claude/
+
+# IDE
+.vscode/
+
