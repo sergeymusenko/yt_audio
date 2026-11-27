@@ -9,12 +9,12 @@ YouTube Audio Downloader
   ffmpeg, node.js — должны быть установлены в системе
 
 Использование:
-  python yt_audio_dl.py <URL> [папка] [--cookies cookies.txt]
+  python yt_audio_cli <URL> [папка] [--cookies cookies.txt]
 
 Примеры:
-  python yt_audio_dl.py https://youtu.be/xxxx
-  python yt_audio_dl.py https://youtu.be/xxxx ~/Music
-  python yt_audio_dl.py https://youtu.be/xxxx --cookies /path/to/cookies.txt
+  python yt_audio_cli https://youtu.be/xxxx
+  python yt_audio_cli https://youtu.be/xxxx ~/Music
+  python yt_audio_cli https://youtu.be/xxxx --cookies /path/to/cookies.txt
 """
 
 __part__     = 'Main script for CLI'
@@ -43,6 +43,10 @@ from pathlib import Path
 # 8	 70–105 kbps	Плохое
 # 9	 45–85  kbps	Очень плохое
 qualityVBR = "3"
+
+# JS-рантаймы для yt-dlp (решение JS-челленджей YouTube).
+# По умолчанию yt-dlp включает только deno, без JS — HTTP 403.
+JS_RUNTIMES = {"deno": {}, "node": {}}
 
 try:
     import yt_dlp
@@ -164,7 +168,7 @@ def resolve_cookies(cookies_arg: str | None) -> str | None:
 # ─────────────────────────────────────────────
 def fetch_info(url: str, cookies_path: str | None) -> dict:
     def _fetch(cp):
-        opts = {"quiet": True, "no_warnings": True, "skip_download": True}
+        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "js_runtimes": JS_RUNTIMES, "noplaylist": True}
         if cp:
             opts["cookiefile"] = cp
         with yt_dlp.YoutubeDL(opts) as ydl:
@@ -211,6 +215,8 @@ def download_raw(url: str, output_dir: Path, title: str,
             "quiet": True,
             "no_warnings": False,
             "progress_hooks": [make_download_hook()],
+            "js_runtimes": JS_RUNTIMES,
+            "noplaylist": True,
         }
         if cp:
             opts["cookiefile"] = cp
